@@ -210,9 +210,12 @@ void init_device() {
     }
     if (!p_fd) die("no vkGetMemoryFdKHR");
 
-    VkFormatProperties bc7;
+    VkFormatProperties bc7, a8;
     vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_BC7_UNORM_BLOCK, &bc7);
     g_decode_bptc = !(bc7.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_A8_UNORM_KHR, &a8);
+    g_emulate_a8 = !(a8.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    if (g_emulate_a8 && g_verbose) log("[gpu] emulating A8_UNORM on R8_UNORM");
     for (u32 i = 1; i < 132; ++i) {
         Format x = format_of(i);
         u8 r = 0;
@@ -732,7 +735,7 @@ struct PipelineKey {
     BlendTarget blend[8];
     u32 coverage, sample_mask, samples;
     VkFormat color[8], depth, stencil;
-    u32 fill, clip, bias, streams;
+    u32 fill, clip, bias, streams, a8_mask;
 };
 struct Pipeline {
     VkPipeline pipeline = {};
@@ -847,8 +850,18 @@ Pipeline make_pipeline(const PipelineKey& k) {
         auto& b = k.blend[i];
         if (k.color[i]) colors = i + 1;
         static constexpr VkBlendOp kOps[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
-        at[i] = {b.enable, blend_factor(b.src, false), blend_factor(b.dst, false), kOps[b.op % 6], blend_factor(b.src_alpha, true), blend_factor(b.dst_alpha, true),
-                 kOps[b.op_alpha % 6], b.mask & 0xF};
+        if (k.a8_mask >> i & 1) {
+            auto a8_factor = [](u32 f) {
+                if (f == 7) return VK_BLEND_FACTOR_DST_COLOR;
+                if (f == 8) return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+                return blend_factor(f, true);
+            };
+            at[i] = {b.enable, a8_factor(b.src_alpha), a8_factor(b.dst_alpha), kOps[b.op_alpha % 6],
+                     a8_factor(b.src_alpha), a8_factor(b.dst_alpha), kOps[b.op_alpha % 6], u32((b.mask & 8) ? 1 : 0)};
+        } else {
+            at[i] = {b.enable, blend_factor(b.src, false), blend_factor(b.dst, false), kOps[b.op % 6], blend_factor(b.src_alpha, true), blend_factor(b.dst_alpha, true),
+                     kOps[b.op_alpha % 6], b.mask & 0xF};
+        }
     }
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = colors;
@@ -964,6 +977,7 @@ VkClearValue clear_value(const ClearCmd& c, const View& v) {
         for (int i = 0; i < 4; ++i) v.type == 1 ? x.color.uint32[i] = c.f[i] > 0 ? u32(c.f[i]) : 0 : x.color.int32[i] = int32_t(c.f[i]);
     } else {
         memcpy(x.color.float32, c.f, 16);
+        if (g_emulate_a8 && v.is.format == 65) x.color.float32[0] = c.f[3];
     }
     return x;
 }
@@ -1081,6 +1095,8 @@ VkImageView make_view(const ViewCmd& c, Image& im, u32 dimension, VkFormat* form
     if (im.deep && c.kind != ViewKind::Depth) aspect = f.view == 3 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
     if (im.deep && f.view == 3) i.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
     if (f.view == 1 && c.kind == ViewKind::Texture) i.components.a = VK_COMPONENT_SWIZZLE_ONE;
+    if (f.view == 4 && c.kind == ViewKind::Texture)
+        i.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
     if (im.is.dimension == 3 && c.kind != ViewKind::Target) i.viewType = VK_IMAGE_VIEW_TYPE_3D;
     bool volume = i.viewType == VK_IMAGE_VIEW_TYPE_3D;
     u32 layers = volume ? 1 : std::max(1u, c.count);
@@ -1270,7 +1286,9 @@ bool prepare_pipeline() {
         }
         k.color[i] = v->format;
         samples = v->samples;
-        key[0].out[i] = v->type;
+        bool a8 = g_emulate_a8 && v->is.format == 65;
+        if (a8) k.a8_mask |= 1u << i;
+        key[0].out[i] = a8 ? 3 : v->type;
         if (blend) k.blend[i] = blend->is.target[i];
         if (v->type || !(g_header->formats[v->is.format] & Blendable)) k.blend[i].enable = 0;
     }

@@ -569,6 +569,7 @@ private:
     Reg& output(u32 i) {
         Reg& r = out_[i];
         if (r.var || r.link) return r;
+        bool a8 = stage_ == Stage::Pixel && i < 8 && key_.out[i] == 3;
         T t = stage_ == Stage::Pixel && i < 8 ? T(key_.out[i] == 1 ? U : key_.out[i] == 2 ? I : F) : F;
         r.link_type = t;
         bool linked = r.system.empty() || key_.link_all || stage_ == Stage::Hull;
@@ -586,7 +587,7 @@ private:
             info_.outputs |= 1u << (i & 31);
         }
         if (stage_ == Stage::Hull) return r;
-        bool direct = r.system.empty() && t == F && !index_out_ && key_.so.empty();
+        bool direct = r.system.empty() && t == F && !a8 && !index_out_ && key_.so.empty();
         if (direct) {
             r.var = r.link;
             r.storage = Output;
@@ -723,7 +724,12 @@ private:
                 (void)st;
                 return value = m_.op(OpLoad, m_.f32(4), {from});
             };
-            if (r.link && (r.link != r.var || out_array_)) m_.put(OpStore, {r.link, as(whole(), F, T(r.link_type), 4)});
+            if (r.link && (r.link != r.var || out_array_)) {
+                u32 v = whole();
+                if (stage_ == Stage::Pixel && i < 8 && key_.out[i] == 3)
+                    v = m_.op(OpVectorShuffle, m_.f32(4), {v, v, 3, 3, 3, 3});
+                m_.put(OpStore, {r.link, as(v, F, T(r.link_type), 4)});
+            }
             for (auto& s : r.system) {
                 switch (s.name) {
                 case N_POSITION: m_.put(OpStore, {builtin(BPosition, Output, m_.f32(4)), whole()}); break;

@@ -247,8 +247,18 @@ u64 shm_alloc(u64 size) {
     int bin = bin_of(size + sizeof(Block), total);
     if (bin >= kBins) fatal("session: a block of %llu bytes", (unsigned long long)size);
     u64 b = r->bins[bin];
+    if (b && (!in_session(b) || (b & 15) || b + total > kSessionBase + kSessionSize)) {
+        logf("[session] corrupted bin %d head %llx, resetting bin", bin, (unsigned long long)b);
+        r->bins[bin] = 0;
+        b = 0;
+    }
     if (b) {
-        r->bins[bin] = *reinterpret_cast<u64*>(b + sizeof(Block));
+        u64 next = *reinterpret_cast<u64*>(b + sizeof(Block));
+        if (next && (!in_session(next) || (next & 15) || next + total > kSessionBase + kSessionSize)) {
+            logf("[session] corrupted bin %d next %llx, truncating bin", bin, (unsigned long long)next);
+            next = 0;
+        }
+        r->bins[bin] = next;
     } else {
         if (r->bump + total > kSessionBase + kSessionSize) fatal("session: out of shared memory");
         b = r->bump;
@@ -266,7 +276,7 @@ void shm_free(u64 p) {
     if (!in_session(p) || (p & 15)) return;
     HeapGuard g;
     auto* h = reinterpret_cast<Block*>(p - sizeof(Block));
-    if (h->magic != kBlockMagic) return;
+    if (h->magic != kBlockMagic || h->bin >= kBins) return;
     h->magic = 0;
     Root* r = root();
     // Large blocks give their pages back; the header page stays.
