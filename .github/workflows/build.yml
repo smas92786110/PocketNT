@@ -32,8 +32,10 @@ jobs:
           keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Android Debug"
       - name: Build
+        env:
+          POCKETNT_APP_ID: com.pocketnt.app.adreno
         run: ./scripts/build_apk.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: PocketNT-debug
+          name: PocketNT-GPU-side-by-side
           path: build-apk/PocketNT.apk
